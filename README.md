@@ -254,6 +254,7 @@ w := xlogger.NewRotatingWriter(xlogger.RotatingConfig{
 	Prefix:   "app-",
 	Ext:      ".log",
 	MaxSize:  64 << 20,
+	MaxDays:  14,
 	MaxFiles: 14,
 })
 defer w.Close()
@@ -272,6 +273,8 @@ logs/app-2026-12-08.002.log
 - `MaxSize <= 0`：只按天轮转；
 - `MaxFiles <= 0`：保留所有文件；
 - `MaxFiles` 是**全局文件数**，不是每天的文件数；
+- `MaxDays` 是**保留天数**（含当天）：早于 `今天 - (MaxDays - 1)` 的卷会被删除，`<= 0` 关闭按时间清理。它与 `MaxFiles` 互补：`MaxFiles` 控制总量，`MaxDays` 保证低流量日期不会占满配额；
+- 清理（`MaxDays` 与 `MaxFiles`）在**新建卷时**触发，不会每次写都扫描目录；
 - 单进程内并发安全，所有写操作串行化；
 - **不支持多进程共享同一目录**：各进程的当前文件、大小和 prune 状态互相独立，可能误删对方文件。
 

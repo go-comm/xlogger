@@ -26,12 +26,17 @@ type RotatingConfig struct {
 	// MaxFiles is how many files to keep, counting the current one;
 	// <= 0 keeps everything.
 	MaxFiles int
+	// MaxDays is how many days of history to keep, counting the current day;
+	// volumes from older days are deleted. <= 0 disables cleanup by age.
+	// The cutoff uses calendar arithmetic, so a DST transition cannot shift it.
+	MaxDays int
 	// Location decides which time zone a day belongs to; default is local.
 	Location *time.Location
 }
 
 // RotatingWriter is an io.Writer that switches files on natural days and can
-// split a day into volumes by size and keep only the newest ones.
+// split a day into volumes by size and keep only the newest ones, by count
+// (MaxFiles) and by age (MaxDays).
 //
 // File names are <prefix><YYYY-MM-DD><ext>; when a day exceeds MaxSize the
 // volumes get .001, .002 and so on. Every operation happens under the lock,
@@ -44,6 +49,7 @@ type RotatingWriter struct {
 	ext      string
 	maxSize  int64
 	maxFiles int
+	maxDays  int
 	loc      *time.Location
 	now      func() time.Time
 
@@ -78,6 +84,7 @@ func NewRotatingWriter(cfg RotatingConfig) *RotatingWriter {
 		ext:      cfg.Ext,
 		maxSize:  cfg.MaxSize,
 		maxFiles: cfg.MaxFiles,
+		maxDays:  cfg.MaxDays,
 		loc:      cfg.Location,
 		now:      time.Now,
 	}
@@ -237,9 +244,10 @@ func (w *RotatingWriter) pathFor(day string, seq int) string {
 	return filepath.Join(w.dir, name+w.ext)
 }
 
-// pruneLocked deletes surplus files oldest first, ordered by (day, sequence).
+// pruneLocked deletes surplus files oldest first, ordered by (day, sequence):
+// volumes older than MaxDays go first, then anything beyond MaxFiles.
 func (w *RotatingWriter) pruneLocked() {
-	if w.maxFiles <= 0 {
+	if w.maxFiles <= 0 && w.maxDays <= 0 {
 		return
 	}
 	des, err := compat.ReadDir(w.dir)
@@ -275,6 +283,31 @@ func (w *RotatingWriter) pruneLocked() {
 	if w.file != nil {
 		current = filepath.Base(w.file.Name())
 	}
+
+	// Age comes first: volumes from days before the cutoff are deleted
+	// whatever the file count is.
+	if w.maxDays > 0 {
+		// The cutoff is the oldest day that survives: with MaxDays 7 and
+		// today counted as day 1, volumes from today-6 onwards stay. ISO
+		// dates compare lexicographically, so day >= cutoff is the keep test.
+		cutoff := w.now().In(w.loc).AddDate(0, 0, -(w.maxDays - 1)).Format("2006-01-02")
+		kept := files[:0]
+		for _, f := range files {
+			// The file currently being written is never deleted: even if a
+			// clock jump gives it an old day, it stays.
+			if f.day < cutoff && f.name != current {
+				_ = os.Remove(filepath.Join(w.dir, f.name))
+				continue
+			}
+			kept = append(kept, f)
+		}
+		files = kept
+	}
+
+	if w.maxFiles <= 0 {
+		return
+	}
+
 	for len(files) > w.maxFiles {
 		// Never delete the file currently being written: even if a clock
 		// jump makes its name sort first, it stays.

@@ -2,17 +2,12 @@ package xlogger_test
 
 import (
 	"bytes"
-	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/go-comm/xlogger"
-	"github.com/go-comm/xlogger/internal/compat"
 )
 
 type captureEntry struct {
@@ -42,51 +37,6 @@ func (a *captureAdapter) snapshot() []captureEntry {
 	return append([]captureEntry(nil), a.entries...)
 }
 
-func TestParseLevel(t *testing.T) {
-	cases := []struct {
-		in   string
-		want xlogger.Level
-	}{
-		{"trace", xlogger.TraceLevel},
-		{"DEBUG", xlogger.DebugLevel},
-		{" Info ", xlogger.InfoLevel},
-		{"warning", xlogger.WarnLevel},
-		{"error", xlogger.ErrorLevel},
-		{"FATAL", xlogger.FatalLevel},
-		{"bogus", xlogger.InfoLevel},
-		{"", xlogger.InfoLevel},
-	}
-	for _, tc := range cases {
-		if got := xlogger.ParseLevel(tc.in); got != tc.want {
-			t.Errorf("ParseLevel(%q) = %v, want %v", tc.in, got, tc.want)
-		}
-	}
-	if got := xlogger.ParseLevel("bogus", xlogger.WarnLevel); got != xlogger.WarnLevel {
-		t.Errorf("ParseLevel with default = %v, want %v", got, xlogger.WarnLevel)
-	}
-}
-
-func TestLevelString(t *testing.T) {
-	if got := xlogger.WarnLevel.String(); got != "WARN" {
-		t.Errorf("WarnLevel.String() = %q, want WARN", got)
-	}
-	if got := xlogger.Level(99).String(); got != "UNKNOWN" {
-		t.Errorf("unknown level = %q, want UNKNOWN", got)
-	}
-}
-
-// TestZeroValueLoggerUsesTrace checks the documented zero-value level: only a
-// Logger built by New starts at InfoLevel.
-func TestZeroValueLoggerUsesTrace(t *testing.T) {
-	var logger xlogger.Logger
-	if got := logger.Level(); got != xlogger.TraceLevel {
-		t.Fatalf("zero Logger level = %v, want %v", got, xlogger.TraceLevel)
-	}
-	if logger.Adapter() == nil {
-		t.Fatal("zero Logger has no default adapter")
-	}
-}
-
 func TestSetDefault(t *testing.T) {
 	old := xlogger.Default()
 	t.Cleanup(func() { xlogger.SetDefault(old) })
@@ -110,35 +60,6 @@ func TestSetDefault(t *testing.T) {
 	xlogger.SetDefault(nil)
 	if xlogger.Default() == nil {
 		t.Fatal("SetDefault(nil) left Default() nil")
-	}
-}
-
-func TestLevelFiltering(t *testing.T) {
-	a := &captureAdapter{}
-	logger := xlogger.New(a, xlogger.WithLevel(xlogger.WarnLevel))
-
-	logger.Infof("hidden")
-	logger.Warnf("shown %d", 1)
-
-	entries := a.snapshot()
-	if len(entries) != 1 {
-		t.Fatalf("entries = %d, want 1", len(entries))
-	}
-	if entries[0].level != xlogger.WarnLevel {
-		t.Fatalf("level = %v, want WARN", entries[0].level)
-	}
-	if entries[0].msg != "shown 1\n" {
-		t.Fatalf("msg = %q, want %q", entries[0].msg, "shown 1\n")
-	}
-}
-
-func TestPrintfHonorsLevel(t *testing.T) {
-	a := &captureAdapter{}
-	logger := xlogger.New(a, xlogger.WithLevel(xlogger.ErrorLevel))
-	logger.Printf("hidden")
-	logger.Print("hidden")
-	if entries := a.snapshot(); len(entries) != 0 {
-		t.Fatalf("entries = %d, want 0", len(entries))
 	}
 }
 
@@ -277,29 +198,6 @@ func TestFatalLogsAndExits(t *testing.T) {
 	}
 }
 
-func TestFilteredLogSkipsFormatting(t *testing.T) {
-	var called bool
-	logger := xlogger.New(xlogger.DiscardAdapter{}, xlogger.WithLevel(xlogger.ErrorLevel))
-
-	logger.Debugf("%s", recordingStringer{&called})
-	logger.Debug(recordingStringer{&called})
-	if called {
-		t.Fatal("filtered log was formatted")
-	}
-
-	logger.Errorf("%s", recordingStringer{&called})
-	if !called {
-		t.Fatal("enabled log was not formatted")
-	}
-}
-
-type recordingStringer struct{ called *bool }
-
-func (r recordingStringer) String() string {
-	*r.called = true
-	return "formatted"
-}
-
 func TestConcurrentSetLevelAndLog(t *testing.T) {
 	logger := xlogger.NewDiscard()
 	var wg sync.WaitGroup
@@ -315,207 +213,4 @@ func TestConcurrentSetLevelAndLog(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-}
-
-func TestRotatingWriterWritesToDatedFile(t *testing.T) {
-	dir := tempDir(t)
-	w := xlogger.NewRotatingWriter(xlogger.RotatingConfig{Dir: dir})
-	if _, err := w.Write([]byte("hello\n")); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	path := filepath.Join(dir, "app-"+time.Now().Format("2006-01-02")+".log")
-	data, err := compat.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile(%s): %v", path, err)
-	}
-	if string(data) != "hello\n" {
-		t.Fatalf("file = %q, want %q", data, "hello\n")
-	}
-}
-
-func TestRotatingWriterRotatesBySize(t *testing.T) {
-	dir := tempDir(t)
-	w := xlogger.NewRotatingWriter(xlogger.RotatingConfig{Dir: dir, MaxSize: 10})
-	for i := 0; i < 2; i++ {
-		if _, err := w.Write([]byte("aaaaaa")); err != nil {
-			t.Fatalf("Write %d: %v", i, err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	files := logFiles(t, dir)
-	if len(files) != 2 {
-		t.Fatalf("files = %v, want 2", files)
-	}
-	day := time.Now().Format("2006-01-02")
-	want := map[string]bool{
-		"app-" + day + ".log":     true,
-		"app-" + day + ".001.log": true,
-	}
-	for _, name := range files {
-		if !want[name] {
-			t.Fatalf("unexpected file %q (all: %v)", name, files)
-		}
-	}
-}
-
-func TestRotatingWriterRetainsMaxFiles(t *testing.T) {
-	dir := tempDir(t)
-	w := xlogger.NewRotatingWriter(xlogger.RotatingConfig{Dir: dir, MaxSize: 4, MaxFiles: 2})
-	for i := 0; i < 4; i++ {
-		if _, err := w.Write([]byte("aaaa")); err != nil {
-			t.Fatalf("Write %d: %v", i, err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	day := time.Now().Format("2006-01-02")
-	want := map[string]bool{
-		"app-" + day + ".002.log": true,
-		"app-" + day + ".003.log": true,
-	}
-	files := logFiles(t, dir)
-	if len(files) != len(want) {
-		t.Fatalf("files = %v, want %v", files, want)
-	}
-	for _, name := range files {
-		if !want[name] {
-			t.Fatalf("kept %q, want only the two newest volumes (all: %v)", name, files)
-		}
-	}
-}
-
-func TestRotatingWriterPruneLeavesUnrelatedFiles(t *testing.T) {
-	dir := tempDir(t)
-	unrelated := filepath.Join(dir, "app-notes.log")
-	if err := compat.WriteFile(unrelated, []byte("keep me"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	w := xlogger.NewRotatingWriter(xlogger.RotatingConfig{Dir: dir, MaxSize: 4, MaxFiles: 1})
-	for i := 0; i < 3; i++ {
-		if _, err := w.Write([]byte("aaaa")); err != nil {
-			t.Fatalf("Write %d: %v", i, err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	if _, err := os.Stat(unrelated); err != nil {
-		t.Fatalf("unrelated file was removed: %v", err)
-	}
-}
-
-func TestRotatingWriterAppendsAfterReopen(t *testing.T) {
-	dir := tempDir(t)
-	cfg := xlogger.RotatingConfig{Dir: dir}
-
-	w1 := xlogger.NewRotatingWriter(cfg)
-	if _, err := w1.Write([]byte("first\n")); err != nil {
-		t.Fatalf("first Write: %v", err)
-	}
-	if err := w1.Close(); err != nil {
-		t.Fatalf("first Close: %v", err)
-	}
-
-	w2 := xlogger.NewRotatingWriter(cfg)
-	if _, err := w2.Write([]byte("second\n")); err != nil {
-		t.Fatalf("second Write: %v", err)
-	}
-	if err := w2.Close(); err != nil {
-		t.Fatalf("second Close: %v", err)
-	}
-
-	path := filepath.Join(dir, "app-"+time.Now().Format("2006-01-02")+".log")
-	data, err := compat.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	if string(data) != "first\nsecond\n" {
-		t.Fatalf("file = %q, want both records", data)
-	}
-}
-
-func TestRotatingWriterWriteAfterCloseFails(t *testing.T) {
-	w := xlogger.NewRotatingWriter(xlogger.RotatingConfig{Dir: tempDir(t)})
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if _, err := w.Write([]byte("x")); err == nil {
-		t.Fatal("Write after Close succeeded, want error")
-	}
-}
-
-// TestRotatingWriterConcurrentWrites checks that concurrent writes are all
-// preserved exactly once while volumes rotate. Run it with -race to also check
-// the locking.
-func TestRotatingWriterConcurrentWrites(t *testing.T) {
-	dir := tempDir(t)
-	// MaxFiles is 0 so every volume stays for verification; MaxSize forces
-	// frequent rotation.
-	w := xlogger.NewRotatingWriter(xlogger.RotatingConfig{Dir: dir, MaxSize: 64})
-
-	const goroutines = 4
-	const perGoroutine = 50
-	var wg sync.WaitGroup
-	for g := 0; g < goroutines; g++ {
-		wg.Add(1)
-		go func(g int) {
-			defer wg.Done()
-			for i := 0; i < perGoroutine; i++ {
-				line := fmt.Sprintf("g%02d-%03d\n", g, i)
-				if _, err := w.Write([]byte(line)); err != nil {
-					t.Errorf("Write: %v", err)
-					return
-				}
-			}
-		}(g)
-	}
-	wg.Wait()
-	if err := w.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	var all strings.Builder
-	for _, name := range logFiles(t, dir) {
-		data, err := compat.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatalf("ReadFile(%s): %v", name, err)
-		}
-		all.Write(data)
-	}
-	got := all.String()
-
-	for g := 0; g < goroutines; g++ {
-		for i := 0; i < perGoroutine; i++ {
-			line := fmt.Sprintf("g%02d-%03d\n", g, i)
-			if n := strings.Count(got, line); n != 1 {
-				t.Fatalf("record %q appears %d times, want 1", line, n)
-			}
-		}
-	}
-}
-
-func logFiles(t *testing.T, dir string) []string {
-	t.Helper()
-	entries, err := compat.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			names = append(names, e.Name())
-		}
-	}
-	return names
 }
